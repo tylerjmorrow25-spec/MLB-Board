@@ -126,6 +126,8 @@ details summary{cursor:pointer;color:var(--amber);font-family:'Saira Condensed',
   <div class="sportsw" id="sportSw">
     <button class="sw-btn active" data-sport="mlb">MLB</button>
     <button class="sw-btn" data-sport="nfl">NFL</button>
+    <button class="sw-btn" data-sport="tennis">Tennis</button>
+    <button class="sw-btn" data-sport="soccer">Soccer</button>
   </div>
   <div class="date mono" id="hdrDate"></div>
 </header>
@@ -260,6 +262,30 @@ details summary{cursor:pointer;color:var(--amber);font-family:'Saira Condensed',
     <div id="nflBoardBody"><p class="hint">Load a game and add players to build the board.</p></div>
   </div>
 </div><!-- /nflView -->
+
+<div id="mwView" class="hidden">
+  <div class="card" id="mwEdges">
+    <h2>Match-winner edges <span class="tag">your books vs the de-vigged sharp price · a shortlist, not tips</span></h2>
+    <div id="mwEdgesBody"><p class="edge-empty">Pick a competition, load matches, pick one. Clean two/three-way devig — the honest signal, not a props estimate.</p></div>
+  </div>
+
+  <div class="card">
+    <h2>Competition <span class="tag" id="mwTag">head to head</span></h2>
+    <div class="row">
+      <div style="flex:2"><label>Competition (in-season only)</label><select id="mwComp"><option>Pick a sport tab…</option></select></div>
+      <div style="max-width:160px"><button id="mwLoad">Load matches</button></div>
+    </div>
+    <div id="mwGames"></div>
+    <div class="err hidden" id="mwErr"></div>
+    <p class="hint" id="mwStatus"></p>
+    <p class="hint">One load pulls the whole competition's head-to-head board in a single request (your books + Pinnacle + Betfair). Pick a match to price it. Tennis is two-way; soccer is three-way including the draw.</p>
+  </div>
+
+  <div class="card board">
+    <h2>Match board</h2>
+    <div id="mwBoardBody"><p class="hint">Pick a match to build the board.</p></div>
+  </div>
+</div><!-- /mwView -->
 
 <footer>
   Model probabilities are estimates from season-level numbers — they don't know tonight's lineup card until you tell them, and where the model disagrees with a sharp book it's often the model missing something. Treat edges under your flag threshold as noise, line-shop hard (the best-price highlight is the most reliable edge here), stake to quarter-Kelly at most. If it stops being fun: <a href="https://www.gamblinghelponline.org.au" style="color:var(--chalk-dim)">Gambling Help Online</a>, 1800 858 858, free 24/7.
@@ -1092,9 +1118,14 @@ document.querySelectorAll('#sportSw .sw-btn').forEach(b=>b.onclick=()=>{
   const sport=b.dataset.sport;
   $('mlbView').classList.toggle('hidden',sport!=='mlb');
   $('nflView').classList.toggle('hidden',sport!=='nfl');
-  $('hdrSub').textContent = sport==='nfl'
-    ? 'NFL anytime TD · line-shop + Pinnacle de-vig · decimal odds · AUD'
-    : 'MLB expected-value model · decimal odds · AUD';
+  $('mwView').classList.toggle('hidden',sport!=='tennis'&&sport!=='soccer');
+  const subs={
+    mlb:'MLB expected-value model · decimal odds · AUD',
+    nfl:'NFL anytime TD · line-shop + Pinnacle de-vig · decimal odds · AUD',
+    tennis:'Tennis match winner · clean two-way devig + auto CLV · decimal odds · AUD',
+    soccer:'Soccer 1X2 · clean three-way devig + auto CLV · decimal odds · AUD'};
+  $('hdrSub').textContent=subs[sport]||subs.mlb;
+  if(sport==='tennis'||sport==='soccer')mwEnter(sport);
 });
 
 function nflErr(m){$('nflErr').textContent=m;$('nflErr').classList.remove('hidden');}
@@ -1287,25 +1318,45 @@ function renderNflEdges(){
       fair.push({edge,player:p.name,price:best,book,stake});}
   });
   fair.sort((a,b)=>b.edge-a.edge);
+  // 0) vs Pinnacle raw — the primary sharp read. True edge ≈ vsPinn minus Pinnacle's
+  // ~5% vig; stake is quarter-Kelly on that true edge, not the headline number.
+  const PINN_VIG=0.05;
+  const pinnGap=[];
+  NFL.players.forEach((p,idx)=>{
+    const pinn=NFL.sharp[idx];if(!(pinn>1))return;
+    const row=NFL.odds[idx]||{},prices=BOOKS.map(b=>row[b.key]).filter(v=>v>1);
+    if(!prices.length)return;
+    const best=Math.max(...prices),vsPinn=best/pinn-1;
+    if(vsPinn>minE){const trueEdge=Math.max(0,vsPinn-PINN_VIG),kFull=trueEdge>0?trueEdge/(best-1):0,stake=bank*kFull*kf,book=BOOKS.find(b=>row[b.key]===best).name;
+      pinnGap.push({vsPinn,trueEdge,player:p.name,price:best,book,stake});}
+  });
+  pinnGap.sort((a,b)=>b.vsPinn-a.vsPinn);
 
   let html='';
+  // vs-Pinnacle section (primary)
+  if(pinnGap.length){
+    html+=`<p class="hint" style="margin:0 0 6px"><b style="color:var(--amber)">Beating Pinnacle</b> — best book vs the sharpest book's price. True edge ≈ shown minus ~5% vig. This is the real signal.</p>`;
+    html+=pinnGap.map(e=>{const ix=backable.push({player:e.player,price:e.price,book:e.book})-1;
+      return `<div class="edge-row"><span class="edge-pct">+${(e.vsPinn*100).toFixed(1)}%</span><span class="edge-desc">${e.player} <span style="color:var(--chalk-faint)">(~${(e.trueEdge*100).toFixed(1)}% true)</span></span><span class="edge-price">$${e.price.toFixed(2)} ${e.book}</span>`+
+        `<span class="edge-back"><span class="dollar">$</span><input type="number" class="nflstake" data-eix="${ix}" value="${e.stake?e.stake.toFixed(0):''}" min="0" step="5" placeholder="stake" title="stake you actually put on"><button class="ghost nflbackbtn" data-eix="${ix}">Back</button></span></div>`;}).join('');
+  }
   // line-shop section
   if(shop.length){
-    html+=`<p class="hint" style="margin:0 0 6px"><b style="color:var(--pos)">Line-shop gaps</b> — best book vs the field. Take the top price if you're backing the player.</p>`;
+    html+=`<p class="hint" style="margin:${pinnGap.length?'14px':'0'} 0 6px"><b style="color:var(--pos)">Line-shop gaps</b> — best book vs the field. Take the top price if you're backing the player.</p>`;
     html+=shop.map(e=>{const ix=backable.push({player:e.player,price:e.price,book:e.book})-1;
       return `<div class="edge-row"><span class="edge-pct">+${(e.premium*100).toFixed(0)}%</span><span class="edge-desc">${e.player} <span style="color:var(--chalk-faint)">(field $${e.median.toFixed(2)})</span></span><span class="edge-price">$${e.price.toFixed(2)} ${e.book}</span>`+
         `<span class="edge-back"><span class="dollar">$</span><input type="number" class="nflstake" data-eix="${ix}" value="" min="0" step="5" placeholder="stake" title="stake you actually put on"><button class="ghost nflbackbtn" data-eix="${ix}">Back</button></span></div>`;}).join('');
   }
   // Pinnacle-fair section
   if(fair.length){
-    html+=`<p class="hint" style="margin:${shop.length?'14px':'0'} 0 6px"><b style="color:var(--amber)">Over Pinnacle fair</b> — book pays above the de-vigged estimate (rarer; verify on the app).</p>`;
+    html+=`<p class="hint" style="margin:${(shop.length||pinnGap.length)?'14px':'0'} 0 6px"><b style="color:var(--amber)">Over Pinnacle fair</b> — book pays above the de-vigged estimate (rarer; verify on the app).</p>`;
     html+=fair.map(e=>{const ix=backable.push({player:e.player,price:e.price,book:e.book})-1;
       return `<div class="edge-row"><span class="edge-pct">+${(e.edge*100).toFixed(1)}%</span><span class="edge-desc">${e.player} anytime TD</span><span class="edge-price">$${e.price.toFixed(2)} ${e.book}</span>`+
         `<span class="edge-back"><span class="dollar">$</span><input type="number" class="nflstake" data-eix="${ix}" value="${e.stake.toFixed(0)}" min="0" step="5" title="stake you actually put on"><button class="ghost nflbackbtn" data-eix="${ix}">Back</button></span></div>`;}).join('');
   }
   NFL.currentEdges=backable;
-  if(!html){$('nflEdgesBody').innerHTML='<p class="edge-empty">No line-shop gap over 5% and nothing over Pinnacle fair yet. Add more players or books, or it\'s just a tight slate — no bet is fine.</p>';return;}
-  html+=`<p class="hint" style="margin-top:10px">Line-shop % = extra payout vs the typical book (real, no de-vig needed). Pinnacle % = est. +EV (softer signal). <b>NFL bets settle by hand</b> — mark the Result in your sheet after the game.</p>`;
+  if(!html){$('nflEdgesBody').innerHTML='<p class="edge-empty">Nothing beating Pinnacle, no line-shop gap over 5%, nothing over fair. Tight slate — no bet is fine.</p>';return;}
+  html+=`<p class="hint" style="margin-top:10px"><b>Beating Pinnacle</b> = best signal (true edge ≈ shown −5% vig). <b>Line-shop</b> = extra vs the typical book. <b>Fair</b> = de-vig estimate. Stakes are quarter-Kelly on the true edge. <b>NFL bets settle by hand</b> — mark the Result in your sheet after the game.</p>`;
   $('nflEdgesBody').innerHTML=html;
   $('nflEdgesBody').querySelectorAll('.nflbackbtn').forEach(btn=>btn.onclick=()=>{
     const e=NFL.currentEdges[+btn.dataset.eix];
@@ -1333,6 +1384,205 @@ $('nflScorers').addEventListener('change',()=>{
   const vig=NFL.pinnBooksum?(NFL.pinnBooksum/nflScorers()-1):0;
   $('nflVig').value=NFL.pinnBooksum?`${(vig*100).toFixed(0)}%  (booksum ${NFL.pinnBooksum.toFixed(1)}, ${NFL.pinnCount} players)${vig<0.05?' — board too thin, using line-shop only':''}`:'—';
   renderNflBoard();});
+
+/* ===================== TENNIS / SOCCER — MATCH WINNER ===================== */
+/* Clean N-way devig: fair_i = (1/odds_i) / sum(1/odds_j) over all outcomes,
+   from Pinnacle + Betfair averaged. Two-way for tennis, three-way (incl. the
+   draw) for soccer. This is the real sharp true-probability estimate — unlike
+   the one-sided props boards, there's no vig-guessing here. */
+const MW={group:'Soccer',sportKey:null,games:[],game:null,outcomes:[],odds:{},sharp:{},sharpP:{},eventId:null,currentEdges:[]};
+
+function mwErr(m){$('mwErr').textContent=m;$('mwErr').classList.remove('hidden');}
+function mwClearErr(){$('mwErr').classList.add('hidden');}
+function mwFlash(m){const s=$('mwStatus');if(s)s.textContent=m;}
+
+function mwEnter(sport){
+  MW.group=sport==='tennis'?'Tennis':'Soccer';
+  $('mwTag').textContent=MW.group==='Tennis'?'match winner · two-way':'1X2 · three-way (incl. draw)';
+  MW.game=null;MW.outcomes=[];MW.odds={};MW.sharp={};MW.sharpP={};MW.eventId=null;
+  $('mwGames').innerHTML='';
+  $('mwBoardBody').innerHTML='<p class="hint">Pick a competition and load matches.</p>';
+  $('mwEdgesBody').innerHTML='<p class="edge-empty">Pick a competition, load matches, pick one.</p>';
+  mwFlash('');
+  mwLoadComps();
+}
+
+async function mwLoadComps(){
+  const proxy=$('proxyUrl').value.trim();mwClearErr();
+  const sel=$('mwComp');
+  if(!proxy){sel.innerHTML='<option>Add your proxy URL in the MLB → Setup card first</option>';return;}
+  sel.innerHTML='<option>Loading competitions…</option>';
+  try{
+    const list=await fetch(`${proxy}?path=sports`).then(r=>r.json());
+    if(list.error)throw new Error(list.error);
+    const comps=(Array.isArray(list)?list:[]).filter(s=>s.group===MW.group&&s.active!==false&&!s.has_outrights);
+    if(!comps.length){sel.innerHTML=`<option>No ${MW.group.toLowerCase()} competitions in season right now</option>`;return;}
+    sel.innerHTML=comps.map(s=>`<option value="${s.key}">${s.title}</option>`).join('');
+    MW.sportKey=comps[0].key;
+  }catch(e){sel.innerHTML='<option>Could not load — check proxy</option>';mwErr('Competitions: '+e.message);}
+}
+
+async function mwLoadGames(){
+  const proxy=$('proxyUrl').value.trim();mwClearErr();mwFlash('');
+  if(!proxy){mwErr('Add your proxy URL in the MLB → Setup card.');return;}
+  MW.sportKey=$('mwComp').value||MW.sportKey;
+  if(!MW.sportKey||MW.sportKey.indexOf(' ')>=0){mwErr('Pick a competition from the dropdown.');return;}
+  $('mwGames').innerHTML='<span class="hint">Loading matches…</span>';
+  try{
+    const games=await fetch(`${proxy}?path=odds&sport=${encodeURIComponent(MW.sportKey)}&markets=h2h`).then(r=>r.json());
+    if(games.error)throw new Error(games.error);
+    if(!Array.isArray(games)||!games.length){$('mwGames').innerHTML='<span class="hint">No priced matches in the feed yet for this competition.</span>';return;}
+    MW.games=games;$('mwGames').innerHTML='';
+    games.slice(0,60).forEach(g=>{
+      const b=document.createElement('button');b.className='chip';
+      const t=new Date(g.commence_time).toLocaleString('en-AU',{weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit'});
+      b.innerHTML=`${g.home_team} v ${g.away_team}<span class="t">${t}</span>`;
+      b.onclick=()=>mwSelectGame(g,b);
+      $('mwGames').appendChild(b);
+    });
+    $('mwBoardBody').innerHTML='<p class="hint">Pick a match above.</p>';
+    mwFlash(`${games.length} matches loaded.`);
+  }catch(e){mwErr('Load failed: '+e.message);$('mwGames').innerHTML='';}
+}
+
+function mwSelectGame(g,btn){
+  document.querySelectorAll('#mwGames .chip').forEach(c=>c.classList.remove('sel'));btn.classList.add('sel');
+  MW.game=g;MW.eventId=g.id;MW.odds={};MW.sharp={};MW.sharpP={};MW.outcomes=[];
+  let names=[];
+  (g.bookmakers||[]).forEach(bm=>{(bm.markets||[]).forEach(mkt=>{if(mkt.key!=='h2h')return;
+    if((mkt.outcomes||[]).length>names.length)names=mkt.outcomes.map(o=>o.name);});});
+  MW.outcomes=names.map(n=>({name:n}));
+  mwIngest(g);
+  renderMwBoard();
+}
+
+function mwIngest(g){
+  (g.bookmakers||[]).forEach(bm=>{
+    const isSharp=SHARP_KEYS.indexOf(bm.key)>=0,b=bookOf(bm.key);
+    if(!isSharp&&!b)return;
+    (bm.markets||[]).forEach(mkt=>{if(mkt.key!=='h2h')return;
+      (mkt.outcomes||[]).forEach(o=>{if(!(o.price>1))return;
+        if(isSharp){MW.sharp[bm.key]=MW.sharp[bm.key]||{};MW.sharp[bm.key][o.name]=o.price;}
+        else{MW.odds[o.name]=MW.odds[o.name]||{};MW.odds[o.name][b.key]=o.price;}
+      });
+    });
+  });
+  mwDevig();
+}
+
+function mwDevig(){
+  MW.sharpP={};
+  const names=MW.outcomes.map(o=>o.name);
+  const acc={};names.forEach(n=>acc[n]=[]);
+  SHARP_KEYS.forEach(k=>{
+    const src=MW.sharp[k];if(!src)return;
+    const imp=names.map(n=>src[n]>1?1/src[n]:null);
+    if(imp.some(v=>v==null))return;                 // need every outcome to devig
+    const tot=imp.reduce((a,b)=>a+b,0);
+    names.forEach((n,i)=>acc[n].push(imp[i]/tot));
+  });
+  names.forEach(n=>{if(acc[n].length)MW.sharpP[n]=acc[n].reduce((x,y)=>x+y,0)/acc[n].length;});
+}
+
+function mwField(name){
+  const row=MW.odds[name]||{},prices=BOOKS.map(b=>row[b.key]).filter(v=>v>1).sort((a,b)=>a-b);
+  if(prices.length<2)return null;
+  const mid=Math.floor(prices.length/2),median=prices.length%2?prices[mid]:(prices[mid-1]+prices[mid])/2;
+  const best=prices[prices.length-1];
+  return {median,best,n:prices.length,premium:best/median-1};
+}
+
+function renderMwBoard(){
+  if(!MW.game||!MW.outcomes.length){$('mwBoardBody').innerHTML='<p class="hint">Pick a match to build the board.</p>';renderMwEdges();return;}
+  const g=MW.game;
+  let html=`<div class="mkt-title">${g.home_team} v ${g.away_team}<span class="conf hi">clean devig</span><span class="note">${MW.group==='Tennis'?'match winner':'1X2'} · fair from Pinnacle + Betfair</span></div>`;
+  html+=`<div class="mkt-scroll"><table class="board-t"><tr><th>Outcome</th><th>Pinnacle</th><th>Fair</th><th>Field</th><th>vs Pinn</th>${BOOKS.map(b=>`<th>${b.name}</th>`).join('')}</tr>`;
+  MW.outcomes.forEach(o=>{
+    const name=o.name,fair=MW.sharpP[name],pinn=(MW.sharp['pinnacle']||{})[name],fld=mwField(name);
+    const row=MW.odds[name]||{},prices=BOOKS.map(b=>row[b.key]).filter(v=>v>1),best=prices.length?Math.max(...prices):null;
+    const vsPinn=(pinn>1&&best)?(best/pinn-1):null;
+    html+=`<tr><td class="outc">${name}</td>`;
+    html+=pinn?`<td class="mprob" style="color:var(--chalk-dim)">$${Number(pinn).toFixed(2)}</td>`:`<td class="mprob"><small>—</small></td>`;
+    html+=fair!=null?`<td class="mprob" style="color:var(--amber)">${(fair*100).toFixed(1)}%<small>$${(1/fair).toFixed(2)}</small></td>`:`<td class="mprob"><small>—</small></td>`;
+    html+=fld?`<td class="mprob" style="color:var(--chalk-dim)">$${fld.median.toFixed(2)}<small style="color:${fld.premium>=0.03?'var(--pos)':'var(--chalk-faint)'}">best +${(fld.premium*100).toFixed(0)}%</small></td>`:`<td class="mprob"><small>—</small></td>`;
+    html+=vsPinn!=null?`<td class="mprob" style="color:${vsPinn>0?'var(--pos)':'var(--neg)'}">${vsPinn>0?'+':''}${(vsPinn*100).toFixed(1)}%</td>`:`<td class="mprob"><small>—</small></td>`;
+    BOOKS.forEach(b=>{const v=row[b.key]||'',ev=(v>1&&fair!=null)?(fair*v-1):null,isBest=best!==null&&v===best;
+      html+=`<td class="cell${isBest?' best':''}"><input type="number" step="0.01" min="1" data-mwoid="${encodeURIComponent(name)}" data-book="${b.key}" value="${v?Number(v).toFixed(2):''}" placeholder="—">`+
+        (ev!==null?`<span class="ev ${ev>=0?'pos':'neg'}">${ev>=0?'+':''}${(ev*100).toFixed(1)}%</span>`:'<span class="ev">&nbsp;</span>')+`</td>`;});
+    html+='</tr>';
+  });
+  html+='</table></div>';
+  html+=`<p class="hint"><b>Fair</b> = Pinnacle + Betfair de-vigged across all outcomes — the real true-probability estimate here. Green cell = book pays over fair = +EV. <b>vs Pinn</b> = best book vs Pinnacle's raw posted price. Back a bet and the proxy tracks its <b>CLV</b> (did your price beat the close?) automatically.</p>`;
+  $('mwBoardBody').innerHTML=html;
+  $('mwBoardBody').querySelectorAll('input[data-mwoid]').forEach(el=>el.addEventListener('change',()=>{
+    const name=decodeURIComponent(el.dataset.mwoid),bk=el.dataset.book;MW.odds[name]=MW.odds[name]||{};MW.odds[name][bk]=Number(el.value)||null;renderMwBoard();}));
+  renderMwEdges();
+}
+
+function renderMwEdges(){
+  if(!MW.game){$('mwEdgesBody').innerHTML='<p class="edge-empty">Pick a match.</p>';return;}
+  const bank=Number($('bankroll').value)||0,kf=Number($('kellyFrac').value),minE=Number($('minEdge').value);
+  const backable=[],fairEdges=[],shop=[],pinnGap=[];
+  MW.outcomes.forEach(o=>{
+    const name=o.name,fair=MW.sharpP[name],pinn=(MW.sharp['pinnacle']||{})[name];
+    const row=MW.odds[name]||{},prices=BOOKS.map(b=>row[b.key]).filter(v=>v>1);
+    if(!prices.length)return;
+    const best=Math.max(...prices),book=BOOKS.find(b=>row[b.key]===best).name;
+    if(fair!=null){const edge=fair*best-1;if(edge>minE){const kFull=edge/(best-1),stake=bank*kFull*kf;fairEdges.push({name,edge,best,book,stake,fair});}}
+    const fld=mwField(name);if(fld&&fld.premium>=0.03)shop.push({name,best:fld.best,book:BOOKS.find(b=>row[b.key]===fld.best).name,premium:fld.premium,median:fld.median});
+    if(pinn>1){const vs=best/pinn-1;if(vs>minE)pinnGap.push({name,vs,best,book,fair});}
+  });
+  fairEdges.sort((a,b)=>b.edge-a.edge);shop.sort((a,b)=>b.premium-a.premium);pinnGap.sort((a,b)=>b.vs-a.vs);
+  let html='';
+  if(fairEdges.length){
+    html+=`<p class="hint" style="margin:0 0 6px"><b style="color:var(--amber)">Over fair</b> — book pays above the de-vigged sharp price. Clean market, so this is a real edge. Stake is quarter-Kelly on it.</p>`;
+    html+=fairEdges.map(e=>{const ix=backable.push({name:e.name,price:e.best,book:e.book,fair:e.fair})-1;
+      return `<div class="edge-row"><span class="edge-pct">+${(e.edge*100).toFixed(1)}%</span><span class="edge-desc">${e.name}</span><span class="edge-price">$${e.best.toFixed(2)} ${e.book}</span>`+
+        `<span class="edge-back"><span class="dollar">$</span><input type="number" class="mwstake" data-eix="${ix}" value="${e.stake?e.stake.toFixed(0):''}" min="0" step="5" placeholder="stake"><button class="ghost mwbackbtn" data-eix="${ix}">Back</button></span></div>`;}).join('');
+  }
+  if(pinnGap.length){
+    html+=`<p class="hint" style="margin:${fairEdges.length?'14px':'0'} 0 6px"><b style="color:var(--pos)">Beating Pinnacle (raw)</b> — best book over Pinnacle's posted price, before devig. A looser read than Over-fair.</p>`;
+    html+=pinnGap.map(e=>{const ix=backable.push({name:e.name,price:e.best,book:e.book,fair:e.fair})-1;
+      return `<div class="edge-row"><span class="edge-pct">+${(e.vs*100).toFixed(1)}%</span><span class="edge-desc">${e.name}</span><span class="edge-price">$${e.best.toFixed(2)} ${e.book}</span>`+
+        `<span class="edge-back"><span class="dollar">$</span><input type="number" class="mwstake" data-eix="${ix}" value="" min="0" step="5" placeholder="stake"><button class="ghost mwbackbtn" data-eix="${ix}">Back</button></span></div>`;}).join('');
+  }
+  if(shop.length){
+    html+=`<p class="hint" style="margin:${(fairEdges.length||pinnGap.length)?'14px':'0'} 0 6px"><b style="color:var(--pos)">Line-shop gaps</b> — best book vs the field. Take the top price if you're backing that side anyway.</p>`;
+    html+=shop.map(e=>{const ix=backable.push({name:e.name,price:e.best,book:e.book,fair:MW.sharpP[e.name]})-1;
+      return `<div class="edge-row"><span class="edge-pct">+${(e.premium*100).toFixed(0)}%</span><span class="edge-desc">${e.name} <span style="color:var(--chalk-faint)">(field $${e.median.toFixed(2)})</span></span><span class="edge-price">$${e.best.toFixed(2)} ${e.book}</span>`+
+        `<span class="edge-back"><span class="dollar">$</span><input type="number" class="mwstake" data-eix="${ix}" value="" min="0" step="5" placeholder="stake"><button class="ghost mwbackbtn" data-eix="${ix}">Back</button></span></div>`;}).join('');
+  }
+  MW.currentEdges=backable;
+  if(!html){$('mwEdgesBody').innerHTML='<p class="edge-empty">Nothing over fair, nothing beating Pinnacle, no line-shop gap. Efficient market — no bet is the usual, correct answer here.</p>';return;}
+  html+=`<p class="hint" style="margin-top:10px">P&L settles by hand (mark the sheet), but <b>CLV is automatic</b> — the proxy grabs the closing line and scores whether your price beat it. CLV is the real scorecard: beat the close consistently and you're +EV, whatever the short-term results.</p>`;
+  $('mwEdgesBody').innerHTML=html;
+  $('mwEdgesBody').querySelectorAll('.mwbackbtn').forEach(btn=>btn.onclick=()=>{
+    const e=MW.currentEdges[+btn.dataset.eix];
+    const stake=Number($('mwEdgesBody').querySelector(`.mwstake[data-eix="${btn.dataset.eix}"]`).value)||0;
+    if(stake<=0){mwErr('Enter a stake above $0 to log the bet.');return;}
+    logMwBet(e.name,e.price,e.book,stake,e.fair);
+  });
+}
+
+async function logMwBet(selection,price,book,stake,fair){
+  const proxy=$('proxyUrl').value.trim();mwClearErr();
+  if(!proxy){mwErr('No proxy URL set.');return;}
+  const g=MW.game,date=new Date(g.commence_time).toISOString().slice(0,10),matchup=`${g.home_team} v ${g.away_team}`;
+  const sportLabel=MW.group==='Tennis'?'tennis':'soccer';
+  // bet tracker row (same schema as MLB/NFL; not auto-settled — mark P&L by hand)
+  const betRow=[date,matchup,'','Match winner',selection,sportLabel,'','','',Number(price).toFixed(2),book,Number(stake).toFixed(2),'','',''];
+  // CLV row: Date,Sport,Matchup,EventId,Commence,Selection,YourPrice,FairAtBet,ClosePrice,CloseFair,CLV%,Status
+  const clvRow=[date,MW.sportKey,matchup,g.id,new Date(g.commence_time).toISOString(),selection,Number(price).toFixed(2),fair!=null?(fair*100).toFixed(1)+'%':'','','','','open'];
+  try{
+    const r=await fetch(proxy,{method:'POST',body:JSON.stringify({path:'bet',rows:[betRow]})}).then(x=>x.json());
+    if(r.error)throw new Error(r.error);
+    fetch(proxy,{method:'POST',body:JSON.stringify({path:'clv',rows:[clvRow]})}).catch(()=>{});
+    mwFlash(`Bet logged: ${selection} $${Number(stake).toFixed(0)} @ $${Number(price).toFixed(2)} (${book}). CLV auto-captures at the close.`);
+  }catch(e){mwErr('Bet log failed: '+e.message);}
+}
+
+$('mwLoad').onclick=mwLoadGames;
+$('mwComp').addEventListener('change',e=>{MW.sportKey=e.target.value;});
 </script>
 </body>
 </html>
